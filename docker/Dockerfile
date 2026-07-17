@@ -1,6 +1,6 @@
 ARG           DENO_VERSION=2.8.0
 FROM          denoland/deno:bin-${DENO_VERSION} AS deno
-FROM          python:3.11-slim-bookworm
+FROM          python:3.14-slim-bookworm
 
 LABEL         org.opencontainers.image.title="red-yt-dlp" \
               org.opencontainers.image.description="Red-DiscordBot runtime with yt-dlp, FFmpeg, and Deno" \
