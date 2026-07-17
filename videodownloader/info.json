@@ -1,0 +1,27 @@
+{
+  "author": [
+    "red-yt-dlp contributors"
+  ],
+  "description": "Downloads videos from YouTube, Instagram, X/Twitter, TikTok, Reddit, and other yt-dlp-supported sites, then uploads them to Discord. Includes configurable limits, automatic download channels, and owner-managed authentication cookies.",
+  "end_user_data_statement": "This cog persistently stores per-server settings, including configured channel IDs. It stores authentication cookie files only when the bot owner explicitly uploads them. It temporarily keeps user IDs in memory for cooldown enforcement and downloaded media in temporary storage; neither is retained after it is no longer needed.",
+  "install_msg": "VideoDownloader is installed. FFmpeg/ffprobe and Deno must be available on the bot host; the repository's container image includes them. Load the cog with `[p]load videodownloader`.",
+  "min_bot_version": "3.5.0",
+  "min_python_version": [
+    3,
+    11,
+    0
+  ],
+  "requirements": [
+    "yt-dlp[default,curl-cffi]"
+  ],
+  "short": "Download and upload videos with yt-dlp.",
+  "tags": [
+    "video",
+    "download",
+    "yt-dlp",
+    "youtube",
+    "twitter",
+    "instagram",
+    "tiktok"
+  ]
+}

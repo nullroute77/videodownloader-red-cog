@@ -1,0 +1,8 @@
+{
+  "author": [
+    "red-yt-dlp contributors"
+  ],
+  "description": "A Red-DiscordBot cog repository for downloading videos with yt-dlp, plus a container image with the required media tooling.",
+  "install_msg": "Thanks for adding the red-yt-dlp repository. Install the cog with `[p]cog install <repo_name> videodownloader`.",
+  "short": "Video downloads for Red powered by yt-dlp."
+}
