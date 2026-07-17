@@ -17,6 +17,10 @@ and many other sites supported by yt-dlp.
 - Include the title, uploader, platform, file size, and requester in the result embed.
 - Prefer video codecs in this order: HEVC/H.265, H.264, then VP9, with other
   codecs used only as a final fallback.
+- Recognize Instagram's codec-unknown progressive MP4 copies as compatibility
+  candidates before selecting a known VP9 DASH stream.
+- Automatically retry lower-quality source formats when the preferred download
+  is too large for the server's Discord upload limit.
 
 ## Requirements
 

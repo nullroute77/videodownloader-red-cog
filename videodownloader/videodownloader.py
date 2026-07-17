@@ -113,7 +113,7 @@ URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+', re.IGNORECASE)
 class VideoDownloader(commands.Cog):
     """Download and upload videos from various platforms to Discord."""
 
-    __version__ = "1.2.0"
+    __version__ = "1.3.0"
     __author__ = "red-yt-dlp contributors"
 
     # Discord file size limits (in bytes)
@@ -128,6 +128,8 @@ class VideoDownloader(commands.Cog):
         r"(?i)^(?:h264|x264|avc1?)",
         r"(?i)^vp0?9",
     )
+    MAX_FORMAT_ATTEMPTS = 10
+    VIDEO_EXTENSIONS = frozenset({".avi", ".flv", ".mkv", ".mov", ".mp4", ".webm"})
 
     def __init__(self, bot: Red):
         self.bot = bot
@@ -276,13 +278,12 @@ class VideoDownloader(commands.Cog):
                         )
                         continue
 
-                    # Find downloaded file
-                    downloaded_files = list(Path(temp_dir).glob("video.*"))
-                    if not downloaded_files:
+                    # Find the completed output, ignoring leftover stream fragments.
+                    video_file = self._get_downloaded_video(Path(temp_dir))
+                    if video_file is None:
                         await status_msg.edit(content="❌ No video file found.")
                         continue
 
-                    video_file = downloaded_files[0]
                     file_size = video_file.stat().st_size
 
                     # Check the final post-processed file size. Separate video and
@@ -455,29 +456,54 @@ class VideoDownloader(commands.Cog):
         self._cooldowns[guild_id][user_id] = current_time
         return None
 
-    def _get_format_selector(self, max_filesize: int) -> str:
+    def _get_format_selector(
+        self,
+        max_filesize: int,
+        url: Optional[str] = None,
+        excluded_format_ids: Optional[set[str]] = None,
+    ) -> str:
         """Build a codec-prioritized yt-dlp format selector."""
+        size_filters = f"[filesize<?{max_filesize}][filesize_approx<?{max_filesize}]"
+
+        def escape_filter_value(value: str) -> str:
+            return value.replace("\\", "\\\\").replace("'", "\\'")
+
+        exclusion_filters = "".join(
+            f"[format_id!='{escape_filter_value(format_id)}']"
+            for format_id in sorted(excluded_format_ids or set())
+        )
+        video_filters = f"{size_filters}{exclusion_filters}"
+
         selectors = []
-        for codec_pattern in self.CODEC_PREFERENCES:
+        for index, codec_pattern in enumerate(self.CODEC_PREFERENCES):
             selectors.append(
-                f"(bv*[vcodec~='{codec_pattern}'][filesize<?{max_filesize}]"
-                f"+ba/b[vcodec~='{codec_pattern}'][filesize<?{max_filesize}])"
+                f"(bv*[vcodec~='{codec_pattern}']{video_filters}"
+                f"+ba/b[vcodec~='{codec_pattern}']{video_filters})"
             )
 
+            # Instagram's progressive H.264/AAC MP4 copies are sometimes
+            # reported with unknown codec metadata. Try the best progressive
+            # MP4 after known H.264 and before known VP9 so these compatible
+            # copies are not skipped in favor of a VP9 DASH stream.
+            if index == 1 and self._get_platform_from_url(url or "") == "instagram":
+                selectors.append(f"b[ext=mp4]{video_filters}")
+
         # Unknown file sizes pass the `?` filters and are checked after download.
-        selectors.append(
-            f"(bv*[filesize<?{max_filesize}]+ba/b[filesize<?{max_filesize}])"
-        )
+        selectors.append(f"(bv*{video_filters}+ba/b{video_filters})")
         return "/".join(selectors)
 
     def _get_ydl_opts(
-        self, output_path: str, max_filesize: int, url: Optional[str] = None
+        self,
+        output_path: str,
+        max_filesize: int,
+        url: Optional[str] = None,
+        excluded_format_ids: Optional[set[str]] = None,
     ) -> dict:
         """Get yt-dlp options for downloading."""
         opts = {
             # Prefer HEVC/H.265, then H.264, then VP9. Within each codec,
             # yt-dlp still chooses the best available quality.
-            "format": self._get_format_selector(max_filesize),
+            "format": self._get_format_selector(max_filesize, url, excluded_format_ids),
             "outtmpl": output_path,
             "quiet": True,
             "no_warnings": True,
@@ -543,27 +569,102 @@ class VideoDownloader(commands.Cog):
         except Exception:
             return None
 
+    def _get_downloaded_video(self, output_dir: Path) -> Optional[Path]:
+        """Return the completed video output, excluding stream fragments."""
+        candidates = [
+            path
+            for path in output_dir.glob("video.*")
+            if path.is_file()
+            and path.stem == "video"
+            and path.suffix.lower() in self.VIDEO_EXTENSIONS
+        ]
+        return max(candidates, key=lambda path: path.stat().st_size, default=None)
+
     async def _download_video(
         self, url: str, output_path: str, max_filesize: int
     ) -> tuple[bool, str]:
-        """Download video to specified path. Returns (success, error_message)."""
-        ydl_opts = self._get_ydl_opts(output_path, max_filesize, url)
+        """Download the best format that fits, retrying lower-quality formats."""
+        output_dir = Path(output_path).parent
+        excluded_format_ids: set[str] = set()
+        oversized_size = 0
 
-        def download():
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
+        for _attempt in range(self.MAX_FORMAT_ATTEMPTS):
+            ydl_opts = self._get_ydl_opts(
+                output_path, max_filesize, url, excluded_format_ids
+            )
 
-        try:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, download)
-            return (True, "")
-        except yt_dlp.utils.DownloadError as e:
-            error_msg = str(e)
-            if "login" in error_msg.lower() or "cookie" in error_msg.lower():
-                return (False, "login_required")
-            return (False, error_msg[:200])
-        except Exception as e:
-            return (False, str(e)[:200])
+            def download():
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    return ydl.extract_info(url, download=True)
+
+            try:
+                loop = asyncio.get_event_loop()
+                info = await loop.run_in_executor(None, download)
+            except yt_dlp.utils.DownloadError as e:
+                error_msg = str(e)
+                if "login" in error_msg.lower() or "cookie" in error_msg.lower():
+                    return (False, "login_required")
+                return (False, error_msg[:200])
+            except Exception as e:
+                return (False, str(e)[:200])
+
+            selected_downloads = info.get("requested_downloads") or []
+            if not selected_downloads:
+                selected_downloads = [info]
+
+            selected_ids = {
+                str(download_info["format_id"])
+                for download_info in selected_downloads
+                if download_info.get("format_id") is not None
+            }
+            selected_urls = {
+                download_info["url"]
+                for download_info in selected_downloads
+                if download_info.get("url")
+            }
+
+            # Some extractors expose the same media URL under multiple format
+            # IDs. Exclude all aliases so a retry cannot download the same
+            # oversized file again under a different ID.
+            selected_ids.update(
+                str(format_info["format_id"])
+                for format_info in info.get("formats") or []
+                if format_info.get("format_id") is not None
+                and format_info.get("url") in selected_urls
+            )
+
+            video_file = self._get_downloaded_video(output_dir)
+            if video_file is not None:
+                file_size = video_file.stat().st_size
+                if file_size <= max_filesize:
+                    return (True, "")
+                oversized_size = file_size
+
+            new_ids = selected_ids - excluded_format_ids
+            if not new_ids:
+                break
+            excluded_format_ids.update(new_ids)
+
+            try:
+                for path in output_dir.glob("video.*"):
+                    if path.is_file():
+                        path.unlink()
+            except OSError as e:
+                return (False, f"Could not prepare a lower-quality retry: {e}")
+
+        limit_mb = max_filesize / (1024 * 1024)
+        if not oversized_size:
+            return (
+                False,
+                f"No available quality fits the {limit_mb:.0f} MB upload limit.",
+            )
+
+        size_mb = oversized_size / (1024 * 1024)
+        return (
+            False,
+            f"No available quality fits the upload limit "
+            f"({size_mb:.1f} MB > {limit_mb:.0f} MB).",
+        )
 
     @commands.guild_only()
     @commands.command(name="download", aliases=["dl", "vid", "video"])
@@ -671,15 +772,13 @@ class VideoDownloader(commands.Cog):
                         content=f"❌ Failed to download the video: {error}"
                     )
 
-                # Find the downloaded file
-                downloaded_files = list(Path(temp_dir).glob("video.*"))
-
-                if not downloaded_files:
+                # Find the completed output, ignoring leftover stream fragments.
+                video_file = self._get_downloaded_video(Path(temp_dir))
+                if video_file is None:
                     return await status_msg.edit(
                         content="❌ Download completed but no video file was found."
                     )
 
-                video_file = downloaded_files[0]
                 file_size = video_file.stat().st_size
 
                 # Check the final post-processed file size. Separate video and
