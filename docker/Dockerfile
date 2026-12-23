@@ -46,6 +46,11 @@ RUN           mkdir -p /usr/share/man/man1 \
                      tini \
               && rm -rf /var/lib/apt/lists/*
 
+# Red's update notice looks in Python's system scripts directory even when
+# Pelican installs Red under /home/container/.local.
+RUN           python -m pip install --no-cache-dir "redbot-update==1.2.0" \
+              && test -x "$(python -c 'import redbot_update; print(redbot_update.find_redbot_update_bin())')"
+
 # yt-dlp is intentionally upgraded by each scheduled rebuild because extractors
 # must track frequent upstream site changes.
 # hadolint ignore=DL3013

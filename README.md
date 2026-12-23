@@ -10,11 +10,13 @@ and many other sites supported by yt-dlp.
 ## Features
 
 - Download a video with `[p]download <url>`.
+- Prefer English audio on YouTube, including regional English tracks. If no
+  English track is labeled and available, use yt-dlp's usual audio selection.
 - Automatically download supported links posted in selected channels (up to three links per message).
 - Configure duration, file-size, cooldown, and channel limits per server.
 - Store separate Netscape-format cookie files for sites that require authentication.
 - Optionally delete successful command messages.
-- Include the title, uploader, platform, file size, and requester in the result embed.
+- Show only the video title in the result embed, linked to the original post.
 - Prefer video codecs in this order: HEVC/H.265, H.264, then VP9, with other
   codecs used only as a final fallback.
 - Recognize Instagram's codec-unknown progressive MP4 copies as compatibility
@@ -37,8 +39,8 @@ The included Docker image installs all of the yt-dlp-specific requirements:
 - FFmpeg/ffprobe
 - Deno 2.8.0
 
-The image expects Red itself to have been provisioned separately, as it normally is by
-the Pterodactyl Red installation script.
+The image includes `redbot-update` in Python's system scripts directory. Pelican
+or Pterodactyl still needs to provision Red itself separately.
 
 ### Build the Docker image
 
@@ -127,7 +129,7 @@ These commands require a Red admin role or the **Manage Server** permission.
 | `[p]downloadset removeauto <channel>` | Disable automatic link downloads in a channel. |
 | `[p]downloadset clearauto` | Disable automatic downloads in every channel. |
 
-Default settings are a 10-minute duration, 10 MB configured file size, 30-second
+Default settings are a 10-minute duration, 20 MB configured file size, 30-second
 cooldown, all channels allowed for manual downloads, no auto-download channels, and
 command deletion disabled.
 
@@ -154,14 +156,20 @@ directory and should be treated like account credentials.
 ## Discord upload limits
 
 The configured `maxsize` cannot raise Discord's own per-file limit. The cog uses the
-lower of the configured limit, discord.py's runtime-reported guild limit, and these
-server boost limits:
+lower of your configured limit and the server allowance. These are the baseline
+allowances, updated for Discord's [20 MB free upload limit](https://support.discord.com/hc/en-us/articles/25444343291031-File-Attachments-FAQ):
 
-| Server boost tier | Effective Discord cap used by the cog |
+| Server boost tier | Baseline allowance |
 | --- | ---: |
-| None or Level 1 | 10 MiB |
+| None or Level 1 | 20 MiB |
 | Level 2 | 50 MiB |
 | Level 3 | 100 MiB |
+
+Older discord.py versions may still report a 10 MiB limit; the cog uses the updated
+baseline in that case. Higher allowances reported by discord.py are also accepted.
+Run `[p]downloadset` to see both your configured and effective upload limits.
+Existing settings are preserved: if your server was configured for 10 MB, run
+`[p]downloadset maxsize 20` to raise it.
 
 Discord can apply a different limit in some contexts or experiments, so an upload may
 still be rejected by the API. The cog keeps its status message until the upload succeeds
@@ -185,6 +193,21 @@ package installed into a different virtual environment will not be visible to th
 
 Rebuild the image or update `yt-dlp[default,curl-cffi]`. Site extractors change often.
 Private, age-restricted, or login-protected media may also need fresh platform cookies.
+
+### Red exits on startup with `FileNotFoundError: /usr/local/bin/redbot-update`
+
+Red checks for the updater when announcing a newer release. A user installation
+under `/home/container/.local` can leave the system executable missing. Changing
+`PATH` alone does not affect this lookup.
+
+Build and publish the updated image, then have Pelican pull it and recreate
+the bot container with its existing data volume. For the published image, run
+**Build and publish Docker image** from GitHub Actions after the fix is on the
+selected branch. A cog reload cannot replace the container image.
+
+To verify the fix in a shell inside the new container, run
+`python -c "import redbot_update; print(redbot_update.find_redbot_update_bin())"`.
+The expected output is `/usr/local/bin/redbot-update`.
 
 ### YouTube reports a JavaScript challenge or runtime error
 

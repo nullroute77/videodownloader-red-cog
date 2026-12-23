@@ -113,11 +113,11 @@ URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+', re.IGNORECASE)
 class VideoDownloader(commands.Cog):
     """Download and upload videos from various platforms to Discord."""
 
-    __version__ = "1.3.0"
+    __version__ = "1.3.1"
     __author__ = "red-yt-dlp contributors"
 
     # Discord file size limits (in bytes)
-    DISCORD_FILE_LIMIT = 10 * 1024 * 1024  # 10 MiB for regular/level 1 servers
+    DISCORD_FILE_LIMIT = 20 * 1024 * 1024  # 20 MiB for regular/level 1 servers
     DISCORD_TIER_2_LIMIT = 50 * 1024 * 1024  # 50 MiB for level 2 boosted servers
     DISCORD_TIER_3_LIMIT = 100 * 1024 * 1024  # 100 MB for level 3 boosted servers
 
@@ -138,7 +138,7 @@ class VideoDownloader(commands.Cog):
         )
         default_guild = {
             "max_duration": 600,  # 10 minutes max by default
-            "max_filesize": 10,  # 10 MB by default (in MB)
+            "max_filesize": 20,  # 20 MB by default (in MB)
             "allowed_channels": [],  # Empty = all channels allowed
             "cooldown": 30,  # Seconds between uses per user
             "delete_command": False,  # Delete the command message after successful upload
@@ -180,12 +180,13 @@ class VideoDownloader(commands.Cog):
         else:
             tier_limit = self.DISCORD_FILE_LIMIT
 
-        # discord.py exposes Discord's current guild limit. Keep the tier limit
-        # as a ceiling as well, which protects installations using an older
-        # discord.py release with stale hard-coded values.
+        # discord.py derives this property from its own table, not a live API
+        # value. Older releases can still report 10 MiB for unboosted guilds.
+        # Use the current tier allowance as a floor while accepting increases
+        # exposed by newer library releases.
         reported_limit = getattr(guild, "filesize_limit", None)
         if isinstance(reported_limit, int) and reported_limit > 0:
-            return min(configured_limit, tier_limit, reported_limit)
+            tier_limit = max(tier_limit, reported_limit)
         return min(configured_limit, tier_limit)
 
     @staticmethod
@@ -260,8 +261,6 @@ class VideoDownloader(commands.Cog):
                     continue
 
                 title = info.get("title", "video")[:100]
-                uploader = info.get("uploader", "Unknown")
-                platform = info.get("extractor_key", "Unknown")
 
                 await status_msg.edit(content=f"⬇️ Downloading: **{title}**...")
 
@@ -296,15 +295,7 @@ class VideoDownloader(commands.Cog):
 
                     await status_msg.edit(content="📤 Uploading...")
 
-                    # Create embed
-                    embed = discord.Embed(
-                        title=title, url=url, color=discord.Color.green()
-                    )
-                    embed.set_author(name=f"Uploaded by {uploader}")
-                    embed.set_footer(
-                        text=f"Platform: {platform} | Size: {file_size / (1024 * 1024):.1f} MB | "
-                        f"Requested by {message.author.display_name}"
-                    )
+                    embed = discord.Embed(title=title, url=url)
 
                     # Upload
                     discord_file = discord.File(
@@ -474,7 +465,18 @@ class VideoDownloader(commands.Cog):
         )
         video_filters = f"{size_filters}{exclusion_filters}"
 
+        platform = self._get_platform_from_url(url or "")
         selectors = []
+        if platform == "youtube":
+            # bv* can keep a bundled dub and discard the selected English audio.
+            # Try video-only + English or an English progressive file first.
+            english = "[language~='(?i)^en(?:[-_]|$)']"
+            codec_filters = [f"[vcodec~='{p}']" for p in self.CODEC_PREFERENCES]
+            for codec in [*codec_filters, ""]:
+                video = f"{codec}{video_filters}"
+                selectors.append(f"(bv{video}+ba{english}/b{video}{english})")
+
+        # Keep the usual selection when no English track is available or labeled.
         for index, codec_pattern in enumerate(self.CODEC_PREFERENCES):
             selectors.append(
                 f"(bv*[vcodec~='{codec_pattern}']{video_filters}"
@@ -485,7 +487,7 @@ class VideoDownloader(commands.Cog):
             # reported with unknown codec metadata. Try the best progressive
             # MP4 after known H.264 and before known VP9 so these compatible
             # copies are not skipped in favor of a VP9 DASH stream.
-            if index == 1 and self._get_platform_from_url(url or "") == "instagram":
+            if index == 1 and platform == "instagram":
                 selectors.append(f"b[ext=mp4]{video_filters}")
 
         # Unknown file sizes pass the `?` filters and are checked after download.
@@ -612,6 +614,14 @@ class VideoDownloader(commands.Cog):
             if not selected_downloads:
                 selected_downloads = [info]
 
+            # Merged IDs (e.g. 137+140) never match individual format filters.
+            # Retry with a different video stream while keeping audio eligible.
+            selected_downloads = [
+                stream
+                for download_info in selected_downloads
+                for stream in download_info.get("requested_formats") or [download_info]
+                if stream.get("vcodec") != "none"
+            ]
             selected_ids = {
                 str(download_info["format_id"])
                 for download_info in selected_downloads
@@ -739,8 +749,6 @@ class VideoDownloader(commands.Cog):
                 )
 
             title = info.get("title", "video")[:100]  # Truncate long titles
-            uploader = info.get("uploader", "Unknown")
-            platform = info.get("extractor_key", "Unknown")
 
             await status_msg.edit(content=f"⬇️ Downloading: **{title}**...")
 
@@ -793,13 +801,7 @@ class VideoDownloader(commands.Cog):
 
                 await status_msg.edit(content="📤 Uploading to Discord...")
 
-                # Create embed with video info
-                embed = discord.Embed(title=title, url=url, color=discord.Color.green())
-                embed.set_author(name=f"Uploaded by {uploader}")
-                embed.set_footer(
-                    text=f"Platform: {platform} | Size: {file_size / (1024 * 1024):.1f} MB | "
-                    f"Requested by {ctx.author.display_name}"
-                )
+                embed = discord.Embed(title=title, url=url)
 
                 # Upload the file
                 discord_file = discord.File(
@@ -855,6 +857,14 @@ class VideoDownloader(commands.Cog):
             embed.add_field(
                 name="Max File Size",
                 value=f"{guild_config['max_filesize']} MB",
+                inline=True,
+            )
+            actual_limit = self._get_upload_limit(
+                ctx.guild, guild_config["max_filesize"]
+            )
+            embed.add_field(
+                name="Effective Upload Limit",
+                value=f"{actual_limit / (1024 * 1024):.0f} MB",
                 inline=True,
             )
             embed.add_field(
@@ -928,16 +938,20 @@ class VideoDownloader(commands.Cog):
         """
         Set the maximum file size in MB.
 
-        Note: Discord has its own limits (10MB for regular/level 1, 50MB for level 2,
-        and 100MB for level 3).
+        Discord's upload limit also applies. Use `[p]downloadset` to see the
+        effective upload limit for this server.
 
-        **Example:** `[p]downloadset maxsize 10` (10 MB max)
+        **Example:** `[p]downloadset maxsize 20` (20 MB max)
         """
         if megabytes < 1 or megabytes > 500:
             return await ctx.send("❌ File size must be between 1 and 500 MB.")
 
         await self.config.guild(ctx.guild).max_filesize.set(megabytes)
-        await ctx.send(f"✅ Maximum file size set to **{megabytes}** MB.")
+        actual_limit = self._get_upload_limit(ctx.guild, megabytes)
+        await ctx.send(
+            f"✅ Maximum file size set to **{megabytes}** MB.\n"
+            f"Effective upload limit: **{actual_limit / (1024 * 1024):.0f}** MB."
+        )
 
     @download_settings.command(name="cooldown", aliases=["cd"])
     async def set_cooldown(self, ctx: commands.Context, seconds: int):
